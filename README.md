@@ -2,17 +2,19 @@
 
 # blood-milenage
 
-The mobile network's SIM authentication functions, written in
-[Blood](https://github.com/anomalyco/blood): MILENAGE (3GPP TS 35.206), the LTE
-key K_ASME (TS 33.401), and a mock HSS that answers Diameter S6a
-Authentication-Information-Requests.
+When a phone attaches to an LTE network, the home subscriber server (HSS) and
+the SIM prove to each other that they hold the same key. This repo has the maths
+for that, written in [Blood](https://github.com/anomalyco/blood): MILENAGE (3GPP
+TS 35.206) and the LTE key K_ASME (TS 33.401). It also has a mock HSS that
+answers Diameter S6a Authentication-Information-Requests, so there is something
+to point a lab client at.
 
-> It is a lab tool. Blood is pre-alpha and nothing here is audited. Do not use it
-> with real subscriber keys.
+> This is a lab tool. Blood is pre-alpha and nothing here is audited. Do not use
+> it with real subscriber keys.
 
 On an Apple M2 with the CPU's AES instructions, one LTE authentication vector
-costs about **140 ns** of work (207 ns measured, less 70 ns of benchmark
-harness). With AES in pure Blood it is about 710 ns.
+takes about 140 ns (207 ns measured, of which 70 ns is the benchmark's own
+overhead). With AES written in Blood it takes about 710 ns.
 
 ## What is in it
 
@@ -28,17 +30,24 @@ harness). With AES in pure Blood it is about 710 ns.
 You need Blood 0.0.25 and a C compiler.
 
 ```sh
+git clone https://github.com/hyavari/blood-milenage && cd blood-milenage
 blood pkg fetch        # gets blood-diameter
 blood check && blood test
 blood build mock-hss -o mockhss --release
 ./mockhss mock-hss/subscribers.example.txt 3868
 ```
 
-A subscriber line is `<imsi> <k> <opc> [sqn]`: keys as 32 hex digits, and an
-optional starting SQN as 12 hex digits. The server is
-`mockhss <file> [port] [idle_seconds]`. It listens on 127.0.0.1 only.
+The server is `mockhss <file> [port] [idle_seconds]` and listens on 127.0.0.1
+only. Each line of the file is `<imsi> <k> <opc> [sqn]`, with K and OPc as 32 hex
+digits and an optional starting SQN as 12.
 
 ## Using the library
+
+To use only the library in your own package:
+
+```sh
+blood pkg add https://github.com/hyavari/blood-milenage --name milenage --tag v0.1.0 --path milenage
+```
 
 ```blood
 let m = milenage.Milenage.with_opc(k, opc)      // or with_op(k, op)
@@ -53,9 +62,10 @@ match m.resync(rand, auts) {                    // AUTS from the USIM
 }
 ```
 
-With CPU AES, `milenage_hw.HwAes128.new(k)` returns `.None` on a CPU without the
-instructions, so fall back to `Milenage`, as the mock HSS does. The dependency
-needs `allow_ffi: true`, and `main` or a test must provide the C functions:
+The `milenage-hw` package does the same with the CPU's AES instructions.
+`HwAes128.new(k)` returns `.None` on a CPU that lacks them, and you fall back to
+`Milenage`, as the mock HSS does. Because it calls C, the dependency needs
+`allow_ffi: true`, and `main` or a test has to provide the functions:
 
 ```blood
 provide { milenage_hw.AesHw } {
@@ -89,27 +99,29 @@ the Go column.
 
 ![Where the time goes](docs/parts.svg)
 
-How to read it:
+### What the numbers say
 
-- **Software AES is the slow part of Blood.** It is bit-sliced, always does 16
-  blocks, and is private to the standard library, so this repo carries a copy.
-- **A user package cannot call the AES instructions from Blood.** The compiler
-  has an intrinsic for them but accepts it only in its own code, so a small C
-  file does the rounds.
-- **With CPU AES and a cached key, Blood is in the same range as C** with no
-  library calls. Blood measures 30 to 50 ns faster, but both call the same C for
-  AES, the C program was not tuned beyond `-O3`, and the difference was not
-  investigated. Do not read it as Blood beating C. With a cold key C wins, 372 ns
-  against 601, because Blood's key schedule is still bit-sliced.
-- **CommonCrypto loses in the key derivation**, to per-call overhead in its
-  hashing API.
-- **Go loses in both halves**: it encrypts one block per call, and its hashing
-  costs more. Its harness is also about 35 ns slower.
-- `wmnsk/milenage` sets up the key on every function call, so the hand-written Go
-  column is the fairer comparison.
+Software AES is where Blood is slow. The implementation is bit-sliced and always
+works on 16 blocks, even when I need one. It is also private to the standard
+library, so this repo carries a copy of it.
 
-The C and Go programs do not wipe secrets. The Blood library wipes its large
-buffers, which counts against Blood here.
+Blood's compiler has an intrinsic for the CPU's AES instructions, but only Blood's
+own code may declare it. I wrote the rounds in a small C file instead.
+
+With CPU AES and a cached key, Blood lands in the same range as C that calls no
+library. It measured 30 to 50 ns faster, but I would not read that as Blood
+beating C: both use the same C for AES, I only built the C program with `-O3`,
+and I did not look into the gap. With a cold key C clearly wins (372 ns against
+601), because Blood still computes the key schedule in software.
+
+CommonCrypto loses time in the key derivation, where its hashing calls have a
+large fixed cost. My Go code loses in both halves. It encrypts one block per call,
+its hashing costs more, and its benchmark overhead is 35 ns higher.
+`wmnsk/milenage` sets up the key again on every call, which is why the
+hand-written Go column is the fairer one.
+
+One difference works against Blood: the Blood library wipes its large buffers
+after use, and the C and Go programs don't.
 
 Run it with `bench/run.sh`; redraw the charts with `python3 bench/charts.py`. It
 needs macOS (CommonCrypto), clang and Go. Raw output is in
