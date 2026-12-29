@@ -1,0 +1,126 @@
+namespace milenage_bench
+
+// milenage_bench [seconds]
+// Modes: one = one vector, key already expanded; four = four vectors per call;
+// cold = expand the key, then one vector; kdf = K_ASME alone; aka = f1 to f4
+// alone, no K_ASME. A name starting with "hw" is the same case with AES on the
+// CPU (milenage_hw). The digest over 10000 inputs must
+// match bench/go.
+
+fn next(mut s: u64) -> u64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    s
+}
+
+fn fill(mut s: u64, mut out: [u8]) {
+    for i in 0..out.len { out[i] = ((next(mut s) >> 24) & 0xff).to_u8() }
+}
+
+fn fold(mut h: u64, b: [u8]) {
+    for i in 0..b.len { h = (h ^ b[i].to_u64()).wrapping_mul(1099511628211) }
+}
+
+fn run(mode: u64, iters: u64, mut h: u64) needs { milenage_hw.AesHw } {
+    let seed: u64 = 0x9E3779B97F4A7C15
+    let k: [u8; 16] = [0; 16]
+    let opc: [u8; 16] = [0; 16]
+    fill(mut seed, mut k)
+    fill(mut seed, mut opc)
+    let amf: [u8; 2] = [0x80, 0x00]
+    let snid: [u8; 3] = [0x13, 0x00, 0x14]
+    let m = milenage.Milenage.with_opc(k, opc)
+    let hw = milenage_hw.HwAes128.new(k)
+    let per: u64 = if mode == 1 || mode == 6 { 4 } else { 1 }
+    let rands: [u8; 64] = [0; 64]
+    let sqns: [u8; 24] = [0; 24]
+    let out: [milenage.Vector; 4] = [milenage.Vector.zero(); 4]
+    let done: u64 = 0
+    while done < iters {
+        fill(mut seed, mut rands[0..16 * per])
+        fill(mut seed, mut sqns[0..6 * per])
+        if mode == 9 {
+            // the harness alone: the same input generation and 56 checksummed bytes
+            fold(mut h, rands[0..8])
+            for _n in 0..3 { fold(mut h, rands[0..16]) }
+        } else if mode == 3 {
+            let key = milenage.kasme(rands[0..16], rands[0..16], snid, sqns[0..6])
+            fold(mut h, key)
+        } else if mode == 4 {
+            let o = m.compute(rands[0..16], sqns[0..6], amf)
+            fold(mut h, o.res)
+            fold(mut h, o.mac_a)
+            fold(mut h, o.ck)
+        } else if mode >= 5 {
+            if hw is .Some(aes) {
+                if mode == 8 {
+                    let o = aes.compute(opc, rands[0..16], sqns[0..6], amf)
+                    fold(mut h, o.res)
+                    fold(mut h, o.mac_a)
+                    fold(mut h, o.ck)
+                } else if mode == 7 {
+                    if milenage_hw.HwAes128.new(k) is .Some(cold) {
+                        cold.vectors(opc, per, rands, sqns, amf, snid, mut out)
+                    }
+                } else {
+                    aes.vectors(opc, per, rands, sqns, amf, snid, mut out)
+                }
+            }
+        } else if mode == 2 {
+            let cold = milenage.Milenage.with_opc(k, opc)
+            cold.vectors(per, rands, sqns, amf, snid, mut out)
+        } else {
+            m.vectors(per, rands, sqns, amf, snid, mut out)
+        }
+        let has_vectors = mode != 3 && mode != 4 && mode != 8 && mode != 9
+        for v in 0..if has_vectors { per } else { 0 } {
+            fold(mut h, out[v].xres)
+            fold(mut h, out[v].autn)
+            fold(mut h, out[v].kasme)
+        }
+        done += per
+    }
+}
+
+fn mode_name(mode: u64) -> str {
+    let names: [str; 10] = ["one    ", "four   ", "cold   ", "kdf    ", "aka    ", "hw-one ", "hw-four", "hw-cold", "hw-aka ", "harness"]
+    names[mode].clone()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    provide { milenage_hw.AesHw } {
+    let secs: u64 = match std.sys.Env.arg(0) {
+        .Some(s) => try { std.num.parse_u64(s)? } catch { std.Malformed { .. } => 2, std.Overflow {} => 2 },
+        .None => 2,
+    }
+    for mode in 0..10 {
+        let h: u64 = 14695981039346656037
+        run(mode, 10000, mut h)
+        std.sys.Stdio.write_out("verify ${mode_name(mode)} $h\n")?
+    }
+    for mode in 0..10 {
+        let per_run: [u64; 5] = [0; 5]
+        for r in 0..5 {
+            let h: u64 = 14695981039346656037
+            let n: u64 = 0
+            let t0 = std.sys.Clock.now()
+            let t = t0
+            while t - t0 < secs * 1000000000 {
+                run(mode, 1000, mut h)
+                n += 1000
+                t = std.sys.Clock.now()
+            }
+            per_run[r] = (t - t0) / n
+            let _ = h.black_box()
+        }
+        for i in 0..5 {
+            for j in i + 1..5 {
+                if per_run[j] < per_run[i] { let x = per_run[i]; per_run[i] = per_run[j]; per_run[j] = x }
+            }
+        }
+        std.sys.Stdio.write_out("bench ${mode_name(mode)} ${per_run[2]} ns/vector (min ${per_run[0]}, max ${per_run[4]})\n")?
+    }
+    }
+    0
+}

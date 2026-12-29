@@ -1,0 +1,211 @@
+namespace milenage
+
+// MILENAGE (3GPP TS 35.206) and the LTE key derivation K_ASME (TS 33.401 annex A.2).
+//
+// The AES core works on 16 blocks at once and costs the same for one. OUT1..OUT4
+// share one call, and `vectors` puts several RANDs into each call.
+
+pub const MAX_VECTORS: u64 = 4
+
+/// One subscriber's expanded key and OPc.
+pub struct Milenage {
+    aes: Aes128
+    opc: [u8; 16]
+}
+
+pub fn Milenage.with_opc(k: [u8], opc: [u8]) -> Milenage requires k.len == 16 && opc.len == 16 {
+    let c: [u8; 16] = [0; 16]
+    for i in 0..16 { c[i] = opc[i] }
+    Milenage { aes: Aes128.new(k), opc: c }
+}
+
+/// OPc = OP xor E_K(OP).
+pub fn Milenage.with_op(k: [u8], op: [u8]) -> Milenage requires k.len == 16 && op.len == 16 {
+    let aes = Aes128.new(k)
+    let p: [u8; 16] = [0; 16]
+    for i in 0..16 { p[i] = op[i] }
+    let e = aes.encrypt_block(p)
+    let opc: [u8; 16] = [0; 16]
+    for i in 0..16 { opc[i] = e[i] ^ p[i] }
+    Milenage { aes, opc }
+}
+
+pub fn Milenage.opc(m: Milenage) -> [u8; 16] { m.opc }
+
+/// TEMP = E_K(RAND xor OPc).
+fn Milenage.temp(m: Milenage, rand: [u8]) -> [u8; 16] requires rand.len == 16 {
+    let x: [u8; 16] = [0; 16]
+    for i in 0..16 { x[i] = rand[i] ^ m.opc[i] }
+    m.aes.encrypt_block(x)
+}
+
+/// Writes rot(TEMP xor OPc, 8 * shift) xor c into lane `lane`, where only the last byte of c is set.
+fn load_out(opc: [u8], temp: [u8], shift: u64, c: u8, mut batch: [u8; 256], lane: u64) requires opc.len == 16 && temp.len == 16 && lane < 16 {
+    let at = 16 * lane
+    for i in 0..16 {
+        let j = (i + shift) % 16
+        batch[at + i] = temp[j] ^ opc[j]
+    }
+    batch[at + 15] = batch[at + 15] ^ c
+}
+
+/// The f1 input: TEMP xor rot(IN1 xor OPc, 64), with c1 = 0.
+fn load_out1(opc: [u8], temp: [u8], sqn: [u8], amf: [u8], mut batch: [u8; 256], lane: u64) requires opc.len == 16 && temp.len == 16 && sqn.len == 6 && amf.len == 2 && lane < 16 {
+    let in1: [u8; 16] = [0; 16]
+    for i in 0..6 { in1[i] = sqn[i]; in1[8 + i] = sqn[i] }
+    for i in 0..2 { in1[6 + i] = amf[i]; in1[14 + i] = amf[i] }
+    let at = 16 * lane
+    for i in 0..16 {
+        let j = (i + 8) % 16
+        batch[at + i] = temp[i] ^ in1[j] ^ opc[j]
+    }
+}
+
+fn unmask(opc: [u8], mut batch: [u8; 256], lanes: u64) requires opc.len == 16 && lanes <= 16 {
+    for l in 0..lanes {
+        for i in 0..16 { batch[16 * l + i] = batch[16 * l + i] ^ opc[i] }
+    }
+}
+
+/// Everything f1..f4 produce for one RAND.
+pub struct Output {
+    mac_a: [u8; 8]
+    mac_s: [u8; 8]
+    res: [u8; 8]
+    ck: [u8; 16]
+    ik: [u8; 16]
+    ak: [u8; 6]
+}
+
+pub fn Milenage.compute(m: Milenage, rand: [u8], sqn: [u8], amf: [u8]) -> Output requires rand.len == 16 && sqn.len == 6 && amf.len == 2 {
+    let temp = m.temp(rand)
+    let batch: [u8; 256] = [0; 256]
+    load_out1(m.opc, temp, sqn, amf, mut batch, 0)
+    load_out(m.opc, temp, 0, 1, mut batch, 1)
+    load_out(m.opc, temp, 4, 2, mut batch, 2)
+    load_out(m.opc, temp, 8, 4, mut batch, 3)
+    m.aes.encrypt_batch(mut batch)
+    output(m.opc, mut batch)
+}
+
+/// The last stage of `compute` for one vector, after `prepare_outputs` and AES.
+pub fn output(opc: [u8], mut batch: [u8; 256]) -> Output requires opc.len == 16 {
+    unmask(opc, mut batch, 4)
+    let o = Output { mac_a: [0; 8], mac_s: [0; 8], res: [0; 8], ck: [0; 16], ik: [0; 16], ak: [0; 6] }
+    for i in 0..8 { o.mac_a[i] = batch[i]; o.mac_s[i] = batch[8 + i]; o.res[i] = batch[24 + i] }
+    for i in 0..6 { o.ak[i] = batch[16 + i] }
+    for i in 0..16 { o.ck[i] = batch[32 + i]; o.ik[i] = batch[48 + i] }
+    std.mem.volatile_zero(mut batch)
+    o
+}
+
+/// f5*, the anonymity key used for resynchronisation.
+pub fn Milenage.f5_star(m: Milenage, rand: [u8]) -> [u8; 6] requires rand.len == 16 {
+    let temp = m.temp(rand)
+    let batch: [u8; 256] = [0; 256]
+    load_out(m.opc, temp, 12, 8, mut batch, 0)
+    m.aes.encrypt_batch(mut batch)
+    unmask(m.opc, mut batch, 1)
+    let ak: [u8; 6] = [0; 6]
+    for i in 0..6 { ak[i] = batch[i] }
+    ak
+}
+
+/// Checks a resynchronisation token from the USIM (AUTS = SQN_MS xor AK* || MAC-S)
+/// and returns SQN_MS. TS 33.102 sets AMF to zero for MAC-S.
+pub fn Milenage.resync(m: Milenage, rand: [u8], auts: [u8]) -> Option<[u8; 6]> requires rand.len == 16 && auts.len == 14 {
+    let ak = m.f5_star(rand)
+    let sqn: [u8; 6] = [0; 6]
+    for i in 0..6 { sqn[i] = auts[i] ^ ak[i] }
+    let amf: [u8; 2] = [0, 0]
+    let o = m.compute(rand, sqn, amf)
+    let diff: u8 = 0
+    for i in 0..8 { diff = diff | (o.mac_s[i] ^ auts[6 + i]) }
+    if diff == 0 { .Some(sqn) } else { .None }
+}
+
+/// An E-UTRAN authentication vector (TS 33.401).
+@derive(Copy)
+pub struct Vector {
+    rand: [u8; 16]
+    xres: [u8; 8]
+    autn: [u8; 16]
+    kasme: [u8; 32]
+}
+
+pub fn Vector.zero() -> Vector {
+    Vector { rand: [0; 16], xres: [0; 8], autn: [0; 16], kasme: [0; 32] }
+}
+
+/// K_ASME = HMAC-SHA-256(CK || IK, FC 0x10 || SN id || 0x0003 || SQN xor AK || 0x0006).
+pub fn kasme(ck: [u8], ik: [u8], snid: [u8], sqn_ak: [u8]) -> [u8; 32] requires ck.len == 16 && ik.len == 16 && snid.len == 3 && sqn_ak.len == 6 {
+    let key: [u8; 32] = [0; 32]
+    for i in 0..16 { key[i] = ck[i]; key[16 + i] = ik[i] }
+    let s: [u8; 14] = [0; 14]
+    s[0] = 0x10
+    for i in 0..3 { s[1 + i] = snid[i] }
+    s[5] = 3
+    for i in 0..6 { s[6 + i] = sqn_ak[i] }
+    s[13] = 6
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update(s)
+    let out = mac.finish()
+    std.mem.volatile_zero(mut key)
+    out
+}
+
+// Vector generation in stages, so that a caller can run AES somewhere else (the
+// milenage_hw package uses the CPU's instructions). The order is:
+//   prepare_temps, encrypt `count` blocks of `temps` under K,
+//   prepare_outputs, encrypt 4 * count blocks of `batch` under K,
+//   finish.
+// `count` is 1 to MAX_VECTORS; `rands` holds 16 bytes and `sqns` 6 bytes per vector.
+
+pub fn prepare_temps(opc: [u8], count: u64, rands: [u8], mut temps: [u8; 256]) requires opc.len == 16 && count >= 1 && count <= MAX_VECTORS && rands.len >= 16 * count {
+    for v in 0..count {
+        for i in 0..16 { temps[16 * v + i] = rands[16 * v + i] ^ opc[i] }
+    }
+}
+
+pub fn prepare_outputs(opc: [u8], count: u64, temps: [u8; 256], sqns: [u8], amf: [u8], mut batch: [u8; 256]) requires opc.len == 16 && count >= 1 && count <= MAX_VECTORS && sqns.len >= 6 * count && amf.len == 2 {
+    for v in 0..count {
+        let temp: [u8; 16] = [0; 16]
+        for i in 0..16 { temp[i] = temps[16 * v + i] }
+        load_out1(opc, temp, sqns[6 * v..6 * v + 6], amf, mut batch, 4 * v)
+        load_out(opc, temp, 0, 1, mut batch, 4 * v + 1)
+        load_out(opc, temp, 4, 2, mut batch, 4 * v + 2)
+        load_out(opc, temp, 8, 4, mut batch, 4 * v + 3)
+    }
+}
+
+fn assemble(temp_batch: [u8; 256], at: u64, rand: [u8], sqn: [u8], amf: [u8], snid: [u8], mut v: Vector) requires at <= 192 && rand.len == 16 && sqn.len == 6 && amf.len == 2 && snid.len == 3 {
+    let sqn_ak: [u8; 6] = [0; 6]
+    for i in 0..6 { sqn_ak[i] = sqn[i] ^ temp_batch[at + 16 + i] }
+    let ck: [u8; 16] = [0; 16]
+    let ik: [u8; 16] = [0; 16]
+    for i in 0..16 { v.rand[i] = rand[i]; ck[i] = temp_batch[at + 32 + i]; ik[i] = temp_batch[at + 48 + i] }
+    for i in 0..8 { v.xres[i] = temp_batch[at + 24 + i]; v.autn[8 + i] = temp_batch[at + i] }
+    for i in 0..6 { v.autn[i] = sqn_ak[i] }
+    for i in 0..2 { v.autn[6 + i] = amf[i] }
+    v.kasme = kasme(ck, ik, snid, sqn_ak)
+}
+
+pub fn finish(opc: [u8], count: u64, mut batch: [u8; 256], rands: [u8], sqns: [u8], amf: [u8], snid: [u8], mut out: [Vector; 4]) requires opc.len == 16 && count >= 1 && count <= MAX_VECTORS && rands.len >= 16 * count && sqns.len >= 6 * count && amf.len == 2 && snid.len == 3 {
+    unmask(opc, mut batch, 4 * count)
+    for v in 0..count {
+        assemble(batch, 64 * v, rands[16 * v..16 * v + 16], sqns[6 * v..6 * v + 6], amf, snid, mut out[v])
+    }
+    std.mem.volatile_zero(mut batch)
+}
+
+/// Fills `count` vectors (1 to MAX_VECTORS) for one subscriber with two AES calls.
+pub fn Milenage.vectors(m: Milenage, count: u64, rands: [u8], sqns: [u8], amf: [u8], snid: [u8], mut out: [Vector; 4]) requires count >= 1 && count <= MAX_VECTORS && rands.len >= 16 * count && sqns.len >= 6 * count && amf.len == 2 && snid.len == 3 {
+    let temps: [u8; 256] = [0; 256]
+    prepare_temps(m.opc, count, rands, mut temps)
+    m.aes.encrypt_batch(mut temps)
+    let batch: [u8; 256] = [0; 256]
+    prepare_outputs(m.opc, count, temps, sqns, amf, mut batch)
+    m.aes.encrypt_batch(mut batch)
+    finish(m.opc, count, mut batch, rands, sqns, amf, snid, mut out)
+    std.mem.volatile_zero(mut temps)
+}

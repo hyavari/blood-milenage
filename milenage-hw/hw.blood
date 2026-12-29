@@ -1,0 +1,57 @@
+namespace milenage_hw
+
+// MILENAGE with AES-128 on the CPU's AES instructions.
+// Key expansion stays in Blood; only the rounds run in aes_hw.c.
+
+extern service AesHw {
+    fn available() -> i32 = "blood_aes_hw_available";
+    fn encrypt(rk: [u8], mut blocks: [u8]) = "blood_aes128_hw";
+}
+
+pub struct HwAes128 {
+    rk: [u8; 176]
+}
+
+/// `.None` when the CPU has no AES instructions.
+pub fn HwAes128.new(key: [u8]) -> Option<HwAes128> needs { AesHw } requires key.len == 16 {
+    if AesHw.available() == 0 { return .None }
+    let k = HwAes128 { rk: [0; 176] }
+    milenage.aes128_round_keys(key, mut k.rk)
+    .Some(k)
+}
+
+fn HwAes128.encrypt(k: HwAes128, mut batch: [u8; 256], blocks: u64) needs { AesHw } requires blocks <= 16 {
+    AesHw.encrypt(k.rk, mut batch[0..16 * blocks])
+}
+
+pub fn HwAes128.encrypt_block(k: HwAes128, input: [u8; 16]) -> [u8; 16] needs { AesHw } {
+    let batch: [u8; 256] = [0; 256]
+    for i in 0..16 { batch[i] = input[i] }
+    k.encrypt(mut batch, 1)
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16 { out[i] = batch[i] }
+    out
+}
+
+/// The same result as milenage.Milenage.compute, with AES on the CPU.
+pub fn HwAes128.compute(k: HwAes128, opc: [u8], rand: [u8], sqn: [u8], amf: [u8]) -> milenage.Output needs { AesHw } requires opc.len == 16 && rand.len == 16 && sqn.len == 6 && amf.len == 2 {
+    let temps: [u8; 256] = [0; 256]
+    milenage.prepare_temps(opc, 1, rand, mut temps)
+    k.encrypt(mut temps, 1)
+    let batch: [u8; 256] = [0; 256]
+    milenage.prepare_outputs(opc, 1, temps, sqn, amf, mut batch)
+    k.encrypt(mut batch, 4)
+    milenage.output(opc, mut batch)
+}
+
+/// The same vectors as milenage.Milenage.vectors, with AES on the CPU.
+pub fn HwAes128.vectors(k: HwAes128, opc: [u8], count: u64, rands: [u8], sqns: [u8], amf: [u8], snid: [u8], mut out: [milenage.Vector; 4]) needs { AesHw } requires opc.len == 16 && count >= 1 && count <= milenage.MAX_VECTORS && rands.len >= 16 * count && sqns.len >= 6 * count && amf.len == 2 && snid.len == 3 {
+    let temps: [u8; 256] = [0; 256]
+    milenage.prepare_temps(opc, count, rands, mut temps)
+    k.encrypt(mut temps, count)
+    let batch: [u8; 256] = [0; 256]
+    milenage.prepare_outputs(opc, count, temps, sqns, amf, mut batch)
+    k.encrypt(mut batch, 4 * count)
+    milenage.finish(opc, count, mut batch, rands, sqns, amf, snid, mut out)
+    std.mem.volatile_zero(mut temps)
+}

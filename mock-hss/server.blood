@@ -1,0 +1,291 @@
+namespace mock_hss
+
+// One thread, non-blocking sockets, one poll queue.
+//   mock_hss <subscribers.txt> [port=3868]
+// Each subscriber line: <imsi> <k hex> <opc hex> [sqn, 12 hex digits]
+// A connection with no traffic for idle_seconds is closed (mock_hss
+// <file> <port> [idle_seconds=120]); Diameter peers send watchdogs well within
+// that.
+
+const LISTENER: u64 = 9223372036854775808
+const MAX_MESSAGE: u64 = 65536
+const MAX_PENDING: u64 = 1048576
+const MAX_CONNECTIONS: u64 = 256
+
+pub struct Conn {
+    inbox: std.bytes.Bytes
+    outbox: std.bytes.Bytes
+    // Close once the outbox has been sent.
+    closing: bool
+}
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+/// Adds the subscribers in `text`; returns how many lines were refused.
+pub fn load(mut h: Hss, text: str) -> u64 needs { milenage_hw.AesHw } {
+    let bad: u64 = 0
+    let rest = text.clone()
+    while rest.len() > 0 {
+        let line = try {
+            let p = rest.split_once("\n")?
+            rest = p.after.clone()
+            p.before.clone()
+        } catch {
+            std.NotFound {} => {
+                let last = rest.clone()
+                rest = ""
+                last
+            },
+        }
+        let t = line.trim_end()
+        if t.len() == 0 || t.starts_with("#") { continue }
+        let k: [u8; 16] = [0; 16]
+        let opc: [u8; 16] = [0; 16]
+        let ok = try {
+            let a = t.split_once(" ")?
+            let b = a.after.split_once(" ")?
+            let opc_hex = b.after.clone()
+            let sqn_hex = ""
+            if b.after.len() > 32 {
+                let c = b.after.split_once(" ")?
+                opc_hex = c.before.clone()
+                sqn_hex = c.after.clone()
+            }
+            let sqn: [u8; 6] = [0; 6]
+            let sqn_ok = sqn_hex.len() == 0 || sqn_hex.len() == 12
+            if sqn_hex.len() == 12 { let _ = std.enc.hex_decode(sqn_hex, mut sqn)? }
+            if b.before.len() == 32 && opc_hex.len() == 32 && sqn_ok && h.lookup(a.before) is .None {
+                let _ = std.enc.hex_decode(b.before, mut k)?
+                let _ = std.enc.hex_decode(opc_hex, mut opc)?
+                let start: u64 = 0
+                for i in 0..6 { start = (start << 8) | sqn[i].to_u64() }
+                h.add(a.before, k, opc, start)
+                true
+            } else {
+                false
+            }
+        } catch {
+            std.NotFound {} => false,
+            std.Malformed { .. } => false,
+        }
+        if !ok { bad += 1 }
+    }
+    bad
+}
+
+fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+/// Bytes read, 0 for "nothing now", or `.None` when the peer is gone.
+fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Option<u64> = try {
+        let n = std.sys.Net.recv_upto(f, mut into, 65536)?
+        if n == 0 { .None } else { .Some(n) }
+    } catch {
+        std.sys.IoError { kind: k, path: _ } => if k is .WouldBlock { .Some(0) } else { .None },
+    }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Option<u64> needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let put: Option<u64> = try {
+        .Some(std.sys.Net.send_from(f, tx, from)?)
+    } catch {
+        std.sys.IoError { kind: k, path: _ } => if k is .WouldBlock { .Some(0) } else { .None },
+    }
+    let _ = std.os.into_raw(move f)
+    put
+}
+
+/// Sends what is pending and picks the events to wait for next. `false` means close.
+fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net } {
+    let at: u64 = 0
+    while at < c.outbox.len() {
+        match write_some(fd, c.outbox, at) {
+            .Some(n) => {
+                if n == 0 { break }
+                at += n
+            },
+            .None => return false,
+        }
+    }
+    c.outbox.consume(at)
+    if c.outbox.len() > MAX_PENDING { return false }
+    let want = if c.outbox.len() > 0 { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+    try {
+        std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: fd.to_u64() }, want)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+}
+
+/// Answers every whole message in the inbox. `false` means close the peer.
+fn answer_all(mut h: Hss, mut c: Conn, mut msg: diameter.Message) -> bool needs { std.sys.Random, milenage_hw.AesHw } {
+    let at: u64 = 0
+    let n = c.inbox.len()
+    while n - at >= 20 {
+        let head = c.inbox.view_range(at, at + 4)
+        let len: u64 = (head[1].to_u64() << 16) | (head[2].to_u64() << 8) | head[3].to_u64()
+        if head[0] != 1 || len < 20 || len > MAX_MESSAGE { return false }
+        if n - at < len { break }
+        let random = try { std.sys.Random.bytes(64)? } catch { std.os.Errno { .. } => return false }
+        let done = h.handle(c.inbox.view_range(at, at + len), mut msg, random)
+        c.outbox.push_bytes(done.reply)
+        at += len
+        if done.close {
+            c.closing = true
+            at = n
+            break
+        }
+    }
+    c.inbox.consume(at)
+    true
+}
+
+fn serve(mut h: Hss, port: u16, idle_ns: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, milenage_hw.AesHw } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), port), std.sys.ListenOptions {})?
+    let blocked: Option<std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    let lfd = std.os.into_raw(move listener)
+    if blocked is .Some(e) { fail e }
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register(mut poll, lfd, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    say("mock HSS on 127.0.0.1:${port}, ${h.subs.len()} subscribers")
+
+    let conns: Map<i32, Conn> = Map.new()
+    let ready = Vec.with_capacity(std.sys.POLL_BATCH)
+    let msg = diameter.Message.new()
+    let idle = std.sys.TimerHeap.new()
+    loop {
+        let _ = std.sys.Poll.wait_timers(mut poll, mut idle, mut ready, .None)?
+        for i in 0..ready.len() {
+            let ev = ready[i]
+            if ev.token.timer_slot() is .Some(slot) {
+                if conns.remove(slot.to_i32()) is .Some(_) {
+                    std.sys.Poll.deregister(mut poll, slot.to_i32()) ?? ()
+                    close_fd(slot.to_i32())
+                }
+                continue
+            }
+            if ev.token.raw == LISTENER {
+                accept_all(mut conns, mut poll, mut idle, idle_ns, lfd)
+                continue
+            }
+            let fd = ev.token.raw.to_i32()
+            let alive = service(mut h, mut conns, mut poll, fd, ev.readable || ev.hangup, ev.error, mut msg)
+            if alive {
+                idle.set(fd.to_u64(), .Some(std.sys.Clock.now() + idle_ns))
+            } else {
+                idle.set(fd.to_u64(), .None)
+                let _ = conns.remove(fd)
+                std.sys.Poll.deregister(mut poll, fd) ?? ()
+                close_fd(fd)
+            }
+        }
+    }
+}
+
+fn accept_all(mut conns: Map<i32, Conn>, mut poll: std.sys.Poller, mut idle: std.sys.TimerHeap, idle_ns: u64, lfd: i32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        let l = std.os.from_raw(lfd)
+        let next: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept_nonblocking(l)?)
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => .None,
+        }
+        let _ = std.os.into_raw(move l)
+        match next {
+            .None => break,
+            .Some(client) => {
+                let fd = std.os.into_raw(move client)
+                let ok = conns.len() < MAX_CONNECTIONS && fd.to_u64() < std.sys.TIMER_SLOTS && try {
+                    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_u64() }, std.sys.Interest.of(.Readable))?
+                    true
+                } catch {
+                    std.sys.IoError { kind: _, path: _ } => false,
+                }
+                if ok {
+                    idle.set(fd.to_u64(), .Some(std.sys.Clock.now() + idle_ns))
+                    conns.insert(fd, Conn { inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), closing: false })
+                } else {
+                    close_fd(fd)
+                }
+            },
+        }
+    }
+}
+
+/// Takes the connection out of the map, works on it, and puts it back if it stays open.
+fn service(mut h: Hss, mut conns: Map<i32, Conn>, mut poll: std.sys.Poller, fd: i32, readable: bool, error: bool, mut msg: diameter.Message) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, milenage_hw.AesHw } {
+    match conns.remove(fd) {
+        .Some(conn) => {
+            let c = conn
+            let alive = !error && drive(mut h, mut c, mut poll, fd, readable, mut msg)
+            if alive { conns.insert(fd, move c) }
+            alive
+        },
+        .None => false,
+    }
+}
+
+fn drive(mut h: Hss, mut c: Conn, mut poll: std.sys.Poller, fd: i32, readable: bool, mut msg: diameter.Message) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, milenage_hw.AesHw } {
+    if readable {
+        match read_some(fd, mut c.inbox) {
+            .Some(_) => {
+                if !answer_all(mut h, mut c, mut msg) { return false }
+            },
+            .None => return false,
+        }
+    }
+    flush(mut poll, fd, mut c) && !(c.closing && c.outbox.len() == 0)
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let path = std.sys.Env.arg(0) ?? ""
+    if path.len() == 0 {
+        say("usage: mock_hss <subscribers.txt> [port] [idle_seconds]")
+        return 2
+    }
+    let port: u64 = match std.sys.Env.arg(1) {
+        .Some(s) => try { std.num.parse_u64(s)? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 },
+        .None => 3868,
+    }
+    if port == 0 || port > 65535 {
+        say("bad port")
+        return 2
+    }
+    provide { milenage_hw.AesHw } {
+        let idle: u64 = match std.sys.Env.arg(2) {
+            .Some(s) => try { std.num.parse_u64(s)? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 },
+            .None => 120,
+        }
+        if idle == 0 || idle > 86400 {
+            say("bad idle_seconds")
+            return 2
+        }
+        let h = Hss.new()
+        try {
+            let raw: Vec<u8> = std.sys.Fs.read(path)?
+            let text = std.bytes.Bytes.from_vec(move raw).into_str_lossy()
+            let bad = load(mut h, text)
+            if bad > 0 { say("$bad subscriber lines ignored") }
+            serve(mut h, port.to_u16(), idle * 1000000000)?
+            0u8
+        } catch {
+            std.sys.IoError { kind: k, path: p } => {
+                say("error: ${k.message()} $p")
+                1u8
+            },
+        }
+    }
+}

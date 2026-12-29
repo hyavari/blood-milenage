@@ -1,0 +1,10 @@
+Package {
+    name: "mock_hss"
+    version: "0.1.0"
+    entry: "mock_hss.main"
+    deps: [
+        Dep { name: "milenage", source: .Path { path: "../milenage" } }
+        Dep { name: "milenage_hw", source: .Path { path: "../milenage-hw" }, allow_ffi: true }
+        Dep { name: "diameter", source: .Git { url: "https://github.com/hyavari/blood-diameter", tag: "v0.2.1", path: "diameter" } }
+    ]
+}

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
+  <title id="t">blood-milenage: a blood drop holding a SIM chip</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d4243d"/>
+      <stop offset="1" stop-color="#7a0b1c"/>
+    </linearGradient>
+  </defs>
+  <!-- the drop -->
+  <path d="M128 14 C128 14 40 108 40 162 C40 210 79 244 128 244 C177 244 216 210 216 162 C216 108 128 14 128 14 Z" fill="url(#g)"/>
+  <path d="M80 110 C82 94 92 80 104 66" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="8" stroke-linecap="round"/>
+  <!-- the SIM chip -->
+  <g fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="80" y="128" width="96" height="76" rx="14"/>
+    <path d="M110 128 V150 C110 156 114 158 118 158 H138 C142 158 146 156 146 150 V128"/>
+    <path d="M110 204 V182 C110 176 114 174 118 174 H138 C142 174 146 176 146 182 V204"/>
+    <path d="M80 154 H104 M80 178 H104 M152 154 H176 M152 178 H176 M128 158 V174"/>
+  </g>
+</svg>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 296" width="820" height="296" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Where the time goes">
+<rect width="820" height="296" rx="8" fill="#ffffff"/>
+<text x="20" y="30" font-size="17" font-weight="600" fill="#1a1a1a">Where the time goes</text>
+<rect x="20" y="44" width="12" height="12" rx="2" fill="#e8828f"/><text x="38" y="55" font-size="13" fill="#444">Blood, software AES</text>
+<rect x="196.8" y="44" width="12" height="12" rx="2" fill="#c8102e"/><text x="214.8" y="55" font-size="13" fill="#444">Blood, CPU AES</text>
+<rect x="337.6" y="44" width="12" height="12" rx="2" fill="#b9bdc4"/><text x="355.6" y="55" font-size="13" fill="#444">C, CommonCrypto</text>
+<rect x="485.6" y="44" width="12" height="12" rx="2" fill="#555b66"/><text x="503.6" y="55" font-size="13" fill="#444">C, no library</text>
+<rect x="619.2" y="44" width="12" height="12" rx="2" fill="#3b82c4"/><text x="637.2" y="55" font-size="13" fill="#444">Go</text>
+<text x="198" y="131.0" font-size="13" text-anchor="end" fill="#1a1a1a">MILENAGE only (AES)</text>
+<rect x="210" y="78" width="520.0" height="17" rx="2" fill="#e8828f"/><text x="736.0" y="91" font-size="12" fill="#1a1a1a">660 ns</text>
+<rect x="210" y="98" width="60.7" height="17" rx="2" fill="#c8102e"/><text x="276.7" y="111" font-size="12" fill="#1a1a1a">77 ns</text>
+<rect x="210" y="118" width="78.8" height="17" rx="2" fill="#b9bdc4"/><text x="294.8" y="131" font-size="12" fill="#1a1a1a">100 ns</text>
+<rect x="210" y="138" width="77.2" height="17" rx="2" fill="#555b66"/><text x="293.2" y="151" font-size="12" fill="#1a1a1a">98 ns</text>
+<rect x="210" y="158" width="203.3" height="17" rx="2" fill="#3b82c4"/><text x="419.3" y="171" font-size="12" fill="#1a1a1a">258 ns</text>
+<text x="198" y="237.0" font-size="13" text-anchor="end" fill="#1a1a1a">K_ASME only (HMAC)</text>
+<rect x="210" y="194" width="106.4" height="17" rx="2" fill="#c8102e"/><text x="322.4" y="207" font-size="12" fill="#1a1a1a">135 ns</text>
+<rect x="210" y="214" width="312.8" height="17" rx="2" fill="#b9bdc4"/><text x="528.8" y="227" font-size="12" fill="#1a1a1a">397 ns</text>
+<rect x="210" y="234" width="134.7" height="17" rx="2" fill="#555b66"/><text x="350.7" y="247" font-size="12" fill="#1a1a1a">171 ns</text>
+<rect x="210" y="254" width="235.6" height="17" rx="2" fill="#3b82c4"/><text x="451.6" y="267" font-size="12" fill="#1a1a1a">299 ns</text>
+</svg>

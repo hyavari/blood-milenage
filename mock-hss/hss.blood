@@ -1,0 +1,263 @@
+namespace mock_hss
+
+// The S6a logic: one request message in, one answer out. No sockets here.
+// A lab tool: no TLS or peer checks, and sequence numbers live in memory.
+
+pub const HOST: str = "hss.example.org"
+pub const REALM: str = "example.org"
+
+const AVP_VENDOR_SPECIFIC_APPLICATION_ID: u32 = 260
+const AVP_FAILED_AVP: u32 = 279
+const AVP_VISITED_PLMN_ID: u32 = 1407
+const AVP_REQUESTED_EUTRAN_INFO: u32 = 1408
+const AVP_NUMBER_OF_VECTORS: u32 = 1410
+const AVP_RESYNC_INFO: u32 = 1411
+const AVP_AUTHENTICATION_INFO: u32 = 1413
+const AVP_EUTRAN_VECTOR: u32 = 1414
+const AVP_ITEM_NUMBER: u32 = 1419
+const AVP_RAND: u32 = 1447
+const AVP_XRES: u32 = 1448
+const AVP_AUTN: u32 = 1449
+const AVP_KASME: u32 = 1450
+
+pub const SUCCESS: u32 = 2001
+pub const COMMAND_UNSUPPORTED: u32 = 3001
+pub const AUTH_DATA_UNAVAILABLE: u32 = 4181
+pub const APPLICATION_UNSUPPORTED: u32 = 3007
+pub const MISSING_AVP: u32 = 5005
+pub const UNABLE_TO_COMPLY: u32 = 5012
+pub const INVALID_AVP_LENGTH: u32 = 5014
+pub const USER_UNKNOWN: u32 = 5001
+
+/// SQN = SEQ || IND with a 5 bit IND (TS 33.102 annex C), so one step of SEQ is 32.
+const SQN_STEP: u64 = 32
+const SQN_MASK: u64 = 0xffff_ffff_ffff
+
+pub struct Subscriber {
+    m: milenage.Milenage
+    // Set when the CPU has AES instructions; vectors are then made with it.
+    hw: Option<milenage_hw.HwAes128>
+    opc: [u8; 16]
+    sqn: u64
+}
+
+pub struct Hss {
+    subs: Vec<Subscriber>
+    by_imsi: Map<str, u64>
+}
+
+pub fn Hss.new() -> Hss { Hss { subs: Vec.new(), by_imsi: Map.new() } }
+
+pub fn Hss.add(mut h: Hss, imsi: str, k: [u8], opc: [u8], sqn: u64) needs { milenage_hw.AesHw } requires k.len == 16 && opc.len == 16 {
+    h.by_imsi.insert_str_view(imsi, h.subs.len())
+    let c: [u8; 16] = [0; 16]
+    for i in 0..16 { c[i] = opc[i] }
+    h.subs.push(Subscriber { m: milenage.Milenage.with_opc(k, opc), hw: milenage_hw.HwAes128.new(k), opc: c, sqn })
+}
+
+fn Hss.lookup(h: Hss, imsi: str) -> Option<u64> {
+    try { .Some(h.by_imsi.get_str(imsi)?) } catch { std.NotFound {} => .None }
+}
+
+fn sqn_bytes(v: u64, mut out: [u8]) requires out.len == 6 {
+    for i in 0..6 { out[i] = ((v >> (40 - 8 * i.to_u32())) & 0xff).to_u8() }
+}
+
+fn start_answer(req: diameter.Message, result_flags: u8) -> diameter.Builder {
+    let flags: u8 = (req.flags & diameter.MSG_PROXIABLE) | result_flags
+    diameter.Builder.new(req.command, req.app_id, flags, req.hop_by_hop, req.end_to_end)
+}
+
+fn origin(mut b: diameter.Builder) {
+    b.text(diameter.AVP_ORIGIN_HOST, 0, true, HOST)
+    b.text(diameter.AVP_ORIGIN_REALM, 0, true, REALM)
+}
+
+fn app_id_group(mut b: diameter.Builder) {
+    b.begin_group(AVP_VENDOR_SPECIFIC_APPLICATION_ID, 0, true)
+    b.u32(diameter.AVP_VENDOR_ID, 0, true, diameter.VENDOR_3GPP)
+    b.u32(diameter.AVP_AUTH_APPLICATION_ID, 0, true, diameter.APP_S6A)
+    b.end_group()
+}
+
+fn base_answer(req: diameter.Message) -> Vec<u8> fails { diameter.Error } {
+    let b = start_answer(req, 0)
+    b.u32(diameter.AVP_RESULT_CODE, 0, true, SUCCESS)
+    origin(mut b)
+    if req.command == diameter.CMD_CAPABILITIES_EXCHANGE {
+        b.ipv4(diameter.AVP_HOST_IP_ADDRESS, 0, true, 127, 0, 0, 1)
+        b.u32(diameter.AVP_VENDOR_ID, 0, true, 0)
+        b.text(diameter.AVP_PRODUCT_NAME, 0, false, "blood-mock-hss")
+        b.u32(diameter.AVP_SUPPORTED_VENDOR_ID, 0, true, diameter.VENDOR_3GPP)
+        app_id_group(mut b)
+    }
+    b.finish()?
+}
+
+/// A protocol error answer (the E bit set), for 3xxx result codes.
+fn protocol_error(req: diameter.Message, code: u32) -> Vec<u8> fails { diameter.Error } {
+    let b = start_answer(req, diameter.MSG_ERROR)
+    b.u32(diameter.AVP_RESULT_CODE, 0, true, code)
+    origin(mut b)
+    b.finish()?
+}
+
+/// The start every AIA shares. `experimental` selects a 3GPP result code.
+fn aia(req: diameter.Message, buf: [u8], code: u32, experimental: bool) -> diameter.Builder {
+    let b = start_answer(req, 0)
+    if req.find(diameter.AVP_SESSION_ID, 0) is .Some(i) {
+        b.bytes(diameter.AVP_SESSION_ID, 0, true, req.avps[i].as_bytes(buf))
+    }
+    app_id_group(mut b)
+    if experimental {
+        b.begin_group(diameter.AVP_EXPERIMENTAL_RESULT, 0, true)
+        b.u32(diameter.AVP_VENDOR_ID, 0, true, diameter.VENDOR_3GPP)
+        b.u32(diameter.AVP_EXPERIMENTAL_RESULT_CODE, 0, true, code)
+        b.end_group()
+    } else {
+        b.u32(diameter.AVP_RESULT_CODE, 0, true, code)
+    }
+    b.u32(diameter.AVP_AUTH_SESSION_STATE, 0, true, 1)
+    origin(mut b)
+    b
+}
+
+fn failed(req: diameter.Message, buf: [u8], code: u32, experimental: bool) -> Vec<u8> fails { diameter.Error } {
+    let b = aia(req, buf, code, experimental)
+    b.finish()?
+}
+
+/// 5005 with a Failed-AVP holding an empty AVP of the missing kind.
+fn missing(req: diameter.Message, buf: [u8], code: u32, vendor: u32) -> Vec<u8> fails { diameter.Error } {
+    let b = aia(req, buf, MISSING_AVP, false)
+    b.begin_group(AVP_FAILED_AVP, 0, true)
+    let empty: [u8; 0] = []
+    b.bytes(code, vendor, true, empty)
+    b.end_group()
+    b.finish()?
+}
+
+/// Authentication-Information-Request. `random` supplies 16 bytes per vector.
+fn Hss.air(mut h: Hss, req: diameter.Message, buf: [u8], random: [u8]) -> Vec<u8> needs { milenage_hw.AesHw } fails { diameter.Error } requires random.len >= 64 {
+    let v3 = diameter.VENDOR_3GPP
+    let user = req.find(diameter.AVP_USER_NAME, 0)
+    let plmn = req.find(AVP_VISITED_PLMN_ID, v3)
+    let info = req.find(AVP_REQUESTED_EUTRAN_INFO, v3)
+    if user is .None { return missing(req, buf, diameter.AVP_USER_NAME, 0)? }
+    if plmn is .None { return missing(req, buf, AVP_VISITED_PLMN_ID, v3)? }
+    if info is .None { return missing(req, buf, AVP_REQUESTED_EUTRAN_INFO, v3)? }
+    let snid = req.avps[plmn.unwrap_or(0)].as_bytes(buf)
+    if snid.len != 3 {
+        return failed(req, buf, INVALID_AVP_LENGTH, false)?
+    }
+    let imsi = req.avps[user.unwrap_or(0)].as_str(buf).unwrap_or("")
+    let found = h.lookup(imsi)
+    if found is .None {
+        return failed(req, buf, USER_UNKNOWN, true)?
+    }
+    let at = found.unwrap_or(0)
+    let group = info.unwrap_or(0)
+
+    let count: u64 = 1
+    if req.find_child(group, AVP_NUMBER_OF_VECTORS, v3) is .Some(i) {
+        count = req.avps[i].as_u32(buf).unwrap_or(1).to_u64()
+    }
+    if count == 0 { count = 1 }
+    if count > milenage.MAX_VECTORS { count = milenage.MAX_VECTORS }
+
+    // Re-Synchronization-Info is RAND (16) then AUTS (14).
+    if req.find_child(group, AVP_RESYNC_INFO, v3) is .Some(i) {
+        let r = req.avps[i].as_bytes(buf)
+        if r.len != 30 {
+            return failed(req, buf, AUTH_DATA_UNAVAILABLE, true)?
+        }
+        match h.subs[at].m.resync(r[0..16], r[16..30]) {
+            .Some(ms) => {
+                let v: u64 = 0
+                for j in 0..6 { v = (v << 8) | ms[j].to_u64() }
+                h.subs[at].sqn = v
+            },
+            .None => return failed(req, buf, AUTH_DATA_UNAVAILABLE, true)?,
+        }
+    }
+
+    let sqns: [u8; 24] = [0; 24]
+    let next = h.subs[at].sqn
+    for n in 0..count {
+        next = (next + SQN_STEP) & SQN_MASK
+        sqn_bytes(next, mut sqns[6 * n..6 * n + 6])
+    }
+    h.subs[at].sqn = next
+
+    let amf: [u8; 2] = [0x80, 0x00]
+    let out: [milenage.Vector; 4] = [milenage.Vector.zero(); 4]
+    let opc = h.subs[at].opc
+    match h.subs[at].hw {
+        .Some(aes) => aes.vectors(opc, count, random, sqns, amf, snid, mut out),
+        .None => h.subs[at].m.vectors(count, random, sqns, amf, snid, mut out),
+    }
+
+    let b = aia(req, buf, SUCCESS, false)
+    b.begin_group(AVP_AUTHENTICATION_INFO, v3, true)
+    for n in 0..count {
+        let x = out[n]
+        b.begin_group(AVP_EUTRAN_VECTOR, v3, true)
+        b.u32(AVP_ITEM_NUMBER, v3, true, n.to_u32() + 1)
+        b.bytes(AVP_RAND, v3, true, x.rand)
+        b.bytes(AVP_XRES, v3, true, x.xres)
+        b.bytes(AVP_AUTN, v3, true, x.autn)
+        b.bytes(AVP_KASME, v3, true, x.kasme)
+        b.end_group()
+    }
+    b.end_group()
+    b.finish()?
+}
+
+/// What to do with one message: the bytes to send (empty for none), then
+/// whether to close the connection.
+pub struct Handled {
+    reply: Vec<u8>
+    close: bool
+}
+
+/// An error answer for a request whose AVPs cannot be decoded, built from the
+/// header alone. `buf` holds at least the 20 byte header.
+fn undecodable(buf: [u8], code: u32) -> Handled requires buf.len >= 20 {
+    let command: u32 = diameter.be32(buf, 4) & 0x00ff_ffff
+    let flags: u8 = buf[4] & diameter.MSG_PROXIABLE
+    let b = diameter.Builder.new(command, diameter.be32(buf, 8), flags, diameter.be32(buf, 12), diameter.be32(buf, 16))
+    b.u32(diameter.AVP_RESULT_CODE, 0, true, code)
+    origin(mut b)
+    try {
+        Handled { reply: b.finish()?, close: false }
+    } catch {
+        _ => Handled { reply: Vec.new(), close: true },
+    }
+}
+
+/// Handles one framed message. `msg` is scratch space reused between calls and
+/// `random` supplies the RANDs.
+pub fn Hss.handle(mut h: Hss, buf: [u8], mut msg: diameter.Message, random: [u8]) -> Handled needs { milenage_hw.AesHw } requires random.len >= 64 {
+    if buf.len < 20 || buf[0] != 1 {
+        return Handled { reply: Vec.new(), close: true }
+    }
+    // Answers need no reply, and this server sends no requests.
+    if (buf[4] & diameter.MSG_REQUEST) == 0 {
+        return Handled { reply: Vec.new(), close: false }
+    }
+    try {
+        diameter.decode(buf, mut msg)?
+        let c = msg.command
+        let reply: Vec<u8> = if c == diameter.CMD_AUTHENTICATION_INFORMATION {
+            if msg.app_id == diameter.APP_S6A { h.air(msg, buf, random)? } else { protocol_error(msg, APPLICATION_UNSUPPORTED)? }
+        } else if c == diameter.CMD_CAPABILITIES_EXCHANGE || c == diameter.CMD_DEVICE_WATCHDOG || c == diameter.CMD_DISCONNECT_PEER {
+            base_answer(msg)?
+        } else {
+            protocol_error(msg, COMMAND_UNSUPPORTED)?
+        }
+        Handled { reply, close: c == diameter.CMD_DISCONNECT_PEER }
+    } catch {
+        diameter.Error.BadAvp => undecodable(buf, INVALID_AVP_LENGTH),
+        _ => undecodable(buf, UNABLE_TO_COMPLY),
+    }
+}

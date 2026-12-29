@@ -1,0 +1,9 @@
+Package {
+    name: "milenage_bench"
+    version: "0.1.0"
+    entry: "milenage_bench.main"
+    deps: [
+        Dep { name: "milenage", source: .Path { path: "../milenage" } }
+        Dep { name: "milenage_hw", source: .Path { path: "../milenage-hw" }, allow_ffi: true }
+    ]
+}

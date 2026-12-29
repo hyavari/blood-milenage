@@ -1,0 +1,13 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "diameter"
+      url: "https://github.com/hyavari/blood-diameter"
+      version: "0.1.0"
+      ref: "refs/tags/v0.2.1"
+      commit: "99fe6caa6dbc42eed3bb98f7c5c61d0a6eb03df9"
+      hash: "blake3:18883ae5c25096a231056af47db4c6c0cf896cc9b2412e57fda3322ccc389885"
+      path: "diameter"
+    }
+  ]
+}

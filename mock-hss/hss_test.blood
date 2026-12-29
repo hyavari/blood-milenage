@@ -1,0 +1,144 @@
+namespace mock_hss
+
+fn sample() -> Hss needs { milenage_hw.AesHw } {
+    let h = Hss.new()
+    let bad = load(mut h, "# test\n001010000000001 465b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf\nbroken line\n")
+    assert bad == 1
+    assert h.subs.len() == 1
+    h
+}
+
+fn air(imsi: str, count: u32) -> Vec<u8> fails { diameter.Error } {
+    let v3 = diameter.VENDOR_3GPP
+    let b = diameter.Builder.new(diameter.CMD_AUTHENTICATION_INFORMATION, diameter.APP_S6A, diameter.MSG_REQUEST | diameter.MSG_PROXIABLE, 7, 9)
+    b.text(diameter.AVP_SESSION_ID, 0, true, "mme.example.org;1;1")
+    b.text(diameter.AVP_USER_NAME, 0, true, imsi)
+    let plmn: [u8; 3] = [0x00, 0xf1, 0x10]
+    b.bytes(1407, v3, true, plmn)
+    b.begin_group(1408, v3, true)
+    b.u32(1410, v3, true, count)
+    b.end_group()
+    b.finish()?
+}
+
+fn answer(mut h: Hss, req: [u8], mut out: diameter.Message) -> Vec<u8> needs { milenage_hw.AesHw } fails { diameter.Error } {
+    let random: [u8; 64] = [0x5a; 64]
+    let msg = diameter.Message.new()
+    let done = h.handle(req, mut msg, random)
+    diameter.decode(done.reply, mut out)?
+    done.reply.clone()
+}
+
+fn result(out: diameter.Message, buf: [u8]) -> u32 {
+    let rc = out.find(diameter.AVP_RESULT_CODE, 0).unwrap_or(0)
+    out.avps[rc].as_u32(buf).unwrap_or(0)
+}
+
+test "AIR returns the requested vectors and moves SQN on" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let out = diameter.Message.new()
+        let reply = answer(mut h, air("001010000000001", 3)?, mut out)?
+        assert out.hop_by_hop == 7
+        let rc = out.find(diameter.AVP_RESULT_CODE, 0).unwrap_or(0)
+        assert out.avps[rc].as_u32(reply).unwrap_or(0) == SUCCESS
+        let info = out.find(1413, diameter.VENDOR_3GPP).unwrap_or(0)
+        assert out.children(info).len() == 3
+        assert h.subs[0].sqn == 96
+    }
+}
+
+test "unknown IMSI is an experimental result" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let out = diameter.Message.new()
+        let reply = answer(mut h, air("999999999999999", 1)?, mut out)?
+        let group = out.find(diameter.AVP_EXPERIMENTAL_RESULT, 0).unwrap_or(0)
+        let code = out.find_child(group, diameter.AVP_EXPERIMENTAL_RESULT_CODE, 0).unwrap_or(0)
+        assert out.avps[code].as_u32(reply).unwrap_or(0) == USER_UNKNOWN
+    }
+}
+
+test "a header that is not a message closes the connection" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let random: [u8; 64] = [0; 64]
+        let junk: [u8; 24] = [0xff; 24]
+        let msg = diameter.Message.new()
+        let done = h.handle(junk, mut msg, random)
+        assert done.close && done.reply.len() == 0
+    }
+}
+
+test "a bad AVP gets an error answer and keeps the connection" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let req = air("001010000000001", 1)?
+        // Make the first AVP claim more bytes than the message holds.
+        req[27] = 0xf0
+        let random: [u8; 64] = [0; 64]
+        let msg = diameter.Message.new()
+        let done = h.handle(req, mut msg, random)
+        assert !done.close
+        let out = diameter.Message.new()
+        diameter.decode(done.reply, mut out)?
+        assert out.hop_by_hop == 7 && out.end_to_end == 9
+        assert result(out, done.reply) == INVALID_AVP_LENGTH
+    }
+}
+
+test "an answer from the peer is ignored" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let req = diameter.Builder.new(diameter.CMD_DEVICE_WATCHDOG, 0, 0, 1, 2).finish()?
+        let random: [u8; 64] = [0; 64]
+        let msg = diameter.Message.new()
+        let done = h.handle(req, mut msg, random)
+        assert !done.close && done.reply.len() == 0
+    }
+}
+
+test "DPR is answered and then closes" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let req = diameter.Builder.new(diameter.CMD_DISCONNECT_PEER, 0, diameter.MSG_REQUEST, 1, 2).finish()?
+        let random: [u8; 64] = [0; 64]
+        let msg = diameter.Message.new()
+        let done = h.handle(req, mut msg, random)
+        assert done.close && done.reply.len() > 0
+    }
+}
+
+test "a missing AVP is named in Failed-AVP" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let req = diameter.Builder.new(diameter.CMD_AUTHENTICATION_INFORMATION, diameter.APP_S6A, diameter.MSG_REQUEST, 1, 2)
+        req.text(diameter.AVP_USER_NAME, 0, true, "001010000000001")
+        let out = diameter.Message.new()
+        let reply = answer(mut h, req.finish()?, mut out)?
+        assert result(out, reply) == MISSING_AVP
+        let failed = out.find(279, 0).unwrap_or(0)
+        assert out.find_child(failed, 1407, diameter.VENDOR_3GPP) is .Some(_)
+    }
+}
+
+test "AIR for another application is refused as such" {
+    provide { milenage_hw.AesHw } {
+        let h = sample()
+        let req = diameter.Builder.new(diameter.CMD_AUTHENTICATION_INFORMATION, 0, diameter.MSG_REQUEST, 1, 2).finish()?
+        let out = diameter.Message.new()
+        let reply = answer(mut h, req, mut out)?
+        assert result(out, reply) == APPLICATION_UNSUPPORTED
+    }
+}
+
+test "duplicate IMSIs are refused and an initial SQN is read" {
+    provide { milenage_hw.AesHw } {
+        let h = Hss.new()
+        let key = "465b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf"
+        let bad = load(mut h, "001010000000001 $key 000000001000\n001010000000001 $key\n001010000000002 $key zz\n")
+        assert bad == 2
+        assert h.subs.len() == 1
+        assert h.subs[0].sqn == 0x1000
+    }
+}

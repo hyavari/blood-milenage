@@ -1,0 +1,8 @@
+github.com/fiorix/go-diameter/v4 v4.6.0 h1:MbZ7nrLl+qJkkEg7IYr8oeopyZj6ur9JjKRd/vA2RbE=
+github.com/fiorix/go-diameter/v4 v4.6.0/go.mod h1:V9bsPxAg2Qoeh/0p6DAuRpuHn80PIbMnld3OLPMEGas=
+github.com/google/go-cmp v0.5.9 h1:O2Tfq5qg4qc4AmwVlvv0oLiVAGB7enBSJ2x2DqQFi38=
+github.com/google/go-cmp v0.5.9/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
+github.com/ishidawataru/sctp v0.0.0-20251114114122-19ddcbc6aae2 h1:36qep4gxKs+JgeHGWeQ040RyZdt9kQlLglL1rFVn/oQ=
+github.com/ishidawataru/sctp v0.0.0-20251114114122-19ddcbc6aae2/go.mod h1:co9pwDoBCm1kGxawmb4sPq0cSIOOWNPT4KnHotMP1Zg=
+github.com/wmnsk/milenage v1.2.1 h1:AmU3cp4+/pF32B77U3ipV29ZHf1gXG3twonITrIqUT8=
+github.com/wmnsk/milenage v1.2.1/go.mod h1:0u7HPh1BsNXPRnpWSCuaYkL3QB8c0Ihh2qSn1MX4B1c=

@@ -1,0 +1,36 @@
+namespace milenage
+
+test "K_ASME matches TS 33.401 A.2 computed outside Blood" {
+    let ck: [u8; 16] = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    let ik: [u8; 16] = [16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]
+    let snid: [u8; 3] = [0x00,0xf1,0x10]
+    let sqn_ak: [u8; 6] = [1,2,3,4,5,6]
+    // Python: hmac.new(ck+ik, FC 10 || SN id || 0003 || SQN^AK || 0006, sha256)
+    let want: [u8; 32] = [0xf9,0xe6,0x11,0xb9,0x89,0x7b,0x86,0xe6,0xb9,0xe4,0xde,0xda,0x26,0xd7,0xb9,0x93,0xff,0xce,0xff,0x09,0xed,0x91,0x0c,0x93,0xf9,0x14,0x59,0x7e,0xcc,0xdb,0xb6,0xf0]
+    let got = kasme(ck, ik, snid, sqn_ak)
+    for i in 0..32 { assert got[i] == want[i] }
+}
+
+test "vectors agrees with compute for every item" {
+    let k: [u8; 16] = [7; 16]
+    let opc: [u8; 16] = [9; 16]
+    let rands: [u8; 64] = [0; 64]
+    for i in 0..64 { rands[i] = (i * 3).to_u8() }
+    let sqns: [u8; 24] = [0; 24]
+    for i in 0..24 { sqns[i] = i.to_u8() }
+    let amf: [u8; 2] = [0x80, 0x00]
+    let snid: [u8; 3] = [0x00, 0xf1, 0x10]
+    let m = Milenage.with_opc(k, opc)
+    let out: [Vector; 4] = [Vector.zero(); 4]
+    m.vectors(4, rands, sqns, amf, snid, mut out)
+    for v in 0..4 {
+        let o = m.compute(rands[16 * v..16 * v + 16], sqns[6 * v..6 * v + 6], amf)
+        let x = out[v]
+        for i in 0..16 { assert x.rand[i] == rands[16 * v + i] }
+        for i in 0..8 { assert x.xres[i] == o.res[i] && x.autn[8 + i] == o.mac_a[i] }
+        for i in 0..6 { assert x.autn[i] == sqns[6 * v + i] ^ o.ak[i] }
+        assert x.autn[6] == 0x80 && x.autn[7] == 0
+        let k2 = kasme(o.ck, o.ik, snid, x.autn[0..6])
+        for i in 0..32 { assert x.kasme[i] == k2[i] }
+    }
+}

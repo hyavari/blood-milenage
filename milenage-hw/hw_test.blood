@@ -1,0 +1,45 @@
+namespace milenage_hw
+
+test "hardware AES passes FIPS 197 appendix C.1" {
+    provide { AesHw } {
+        let key: [u8; 16] = [0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f]
+        let plain: [u8; 16] = [0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff]
+        let want: [u8; 16] = [0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a]
+        let k = HwAes128.new(key)
+        assert k is .Some(_)
+        if k is .Some(hw) {
+            let out = hw.encrypt_block(plain)
+            for i in 0..16 { assert out[i] == want[i] }
+        }
+    }
+}
+
+test "hardware and software vectors are identical" {
+    provide { AesHw } {
+        let s: u64 = 0x2545F4914F6CDD1D
+        for round in 0..2000 {
+            let bytes: [u8; 128] = [0; 128]
+            for i in 0..128 {
+                s ^= s << 13
+                s ^= s >> 7
+                s ^= s << 17
+                bytes[i] = ((s >> 24) & 0xff).to_u8()
+            }
+            let count: u64 = 1 + (round % 4)
+            let soft = milenage.Milenage.with_opc(bytes[0..16], bytes[16..32])
+            let a: [milenage.Vector; 4] = [milenage.Vector.zero(); 4]
+            let b: [milenage.Vector; 4] = [milenage.Vector.zero(); 4]
+            soft.vectors(count, bytes[32..96], bytes[96..120], bytes[120..122], bytes[122..125], mut a)
+            let k = HwAes128.new(bytes[0..16])
+            assert k is .Some(_)
+            if k is .Some(hw) {
+                hw.vectors(bytes[16..32], count, bytes[32..96], bytes[96..120], bytes[120..122], bytes[122..125], mut b)
+            }
+            for v in 0..count {
+                for i in 0..16 { assert a[v].autn[i] == b[v].autn[i] }
+                for i in 0..8 { assert a[v].xres[i] == b[v].xres[i] }
+                for i in 0..32 { assert a[v].kasme[i] == b[v].kasme[i] }
+            }
+        }
+    }
+}

@@ -1,0 +1,73 @@
+# Apple M2, macOS 27.3.1, 2026-12-29
+== Blood
+verify one     5632031192752239807
+verify four    4917621734178237885
+verify cold    5632031192752239807
+verify kdf     11284893220970791720
+verify aka     5308056491558281669
+verify hw-one  5632031192752239807
+verify hw-four 4917621734178237885
+verify hw-cold 5632031192752239807
+verify hw-aka  5308056491558281669
+verify harness 17163963242877641255
+bench one     777 ns/vector (min 752, max 785)
+bench four    360 ns/vector (min 346, max 382)
+bench cold    1366 ns/vector (min 1345, max 1441)
+bench kdf     135 ns/vector (min 133, max 144)
+bench aka     660 ns/vector (min 657, max 697)
+bench hw-one  207 ns/vector (min 204, max 242)
+bench hw-four 211 ns/vector (min 204, max 223)
+bench hw-cold 601 ns/vector (min 594, max 606)
+bench hw-aka  77 ns/vector (min 77, max 82)
+bench harness 70 ns/vector (min 70, max 72)
+== C (CommonCrypto)
+verify one  5632031192752239807
+verify four 4917621734178237885
+verify cold 5632031192752239807
+verify kdf  11284893220970791720
+verify aka  5308056491558281669
+verify harness 17163963242877641255
+bench one  460 ns/vector (min 458, max 464)
+bench four 482 ns/vector (min 480, max 487)
+bench cold 612 ns/vector (min 601, max 644)
+bench kdf  397 ns/vector (min 396, max 405)
+bench aka  100 ns/vector (min 100, max 102)
+bench harness 70 ns/vector (min 69, max 73)
+== C-tuned
+verify one  5632031192752239807
+verify four 4917621734178237885
+verify cold 5632031192752239807
+verify kdf  11284893220970791720
+verify aka  5308056491558281669
+verify harness 17163963242877641255
+bench one  240 ns/vector (min 240, max 246)
+bench four 259 ns/vector (min 255, max 273)
+bench cold 372 ns/vector (min 368, max 377)
+bench kdf  171 ns/vector (min 164, max 175)
+bench aka  98 ns/vector (min 98, max 105)
+bench harness 72 ns/vector (min 70, max 83)
+== Go
+verify tuned one  5632031192752239807
+verify tuned four 4917621734178237885
+verify tuned cold 5632031192752239807
+verify tuned kdf  11284893220970791720
+verify tuned aka  5308056491558281669
+verify tuned harness 17163963242877641255
+verify lib   one  5632031192752239807
+verify lib   four 4917621734178237885
+verify lib   cold 5632031192752239807
+verify lib   kdf  11284893220970791720
+verify lib   aka  5308056491558281669
+verify lib   harness 17163963242877641255
+bench tuned one  521 ns/vector (min 502, max 534)
+bench tuned four 563 ns/vector (min 534, max 591)
+bench tuned cold 619 ns/vector (min 602, max 653)
+bench tuned kdf  299 ns/vector (min 293, max 330)
+bench tuned aka  258 ns/vector (min 237, max 334)
+bench tuned harness 105 ns/vector (min 101, max 115)
+bench lib   one  1390 ns/vector (min 1379, max 1463)
+bench lib   four 1415 ns/vector (min 1406, max 1512)
+bench lib   cold 1416 ns/vector (min 1386, max 1562)
+bench lib   kdf  300 ns/vector (min 296, max 307)
+bench lib   aka  1077 ns/vector (min 1057, max 1123)
+bench lib   harness 100 ns/vector (min 99, max 101)

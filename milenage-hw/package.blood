@@ -1,0 +1,12 @@
+Package {
+    name: "milenage_hw"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "milenage", source: .Path { path: "../milenage" } }
+    ]
+    caps: []
+    ffi: Ffi {
+        symbols: ["blood_aes_hw_available", "blood_aes128_hw"]
+        common: Link { c_sources: ["aes_hw.c"] }
+    }
+}
